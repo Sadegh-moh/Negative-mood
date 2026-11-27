@@ -1,0 +1,152 @@
+# Dry run of the whole pipeline without a model or GPU, on synthetic KDEF / OASIS / Warriner files.
+#
+#   python scripts/make_synthetic_data.py          # writes datasets/synthetic/
+#   amygdala-mood-run --config configs/experiments/mock_smoke.yaml --mock
+#
+# The mock runtime plants negative-selective units at (layer 0, unit 3), (1, 5) and (2, 7), a
+# positive unit at (0, 9), an arousal unit at (1, 11) and a non-selective unit at (3, 13); the
+# localizer must recover them and the perturbed battery must move in the hypothesised direction.
+# project_root defaults to the repository root (two levels above configs/experiments).
+
+results_root: results
+
+experiment:
+  id: mock_smoke
+  seed: 7
+
+model:
+  path: mock
+  image_side: 448
+
+stimuli:
+  localizer:
+    - name: faces_kdef
+      kind: faces
+      dir: datasets/synthetic/KDEF
+      layout: kdef
+      split: {part: 0, of: 2, by: actor}
+    - name: scenes_oasis
+      kind: scenes
+      norms_csv: datasets/synthetic/OASIS/OASIS.csv
+      image_dir: datasets/synthetic/OASIS/Images
+      scale: oasis
+      split: {part: 0, of: 2}
+    - name: words
+      kind: words
+      norms_csv: datasets/synthetic/warriner.csv
+      n_per_condition: 30
+      split: {part: 0, of: 2}
+    - name: shapes
+      kind: shapes
+      n: 12
+  heldout:
+    - name: faces_kdef_heldout
+      kind: faces
+      dir: datasets/synthetic/KDEF
+      layout: kdef
+      split: {part: 1, of: 2, by: actor}
+    - name: scenes_oasis_heldout
+      kind: scenes
+      norms_csv: datasets/synthetic/OASIS/OASIS.csv
+      image_dir: datasets/synthetic/OASIS/Images
+      scale: oasis
+      split: {part: 1, of: 2}
+    - name: words_heldout
+      kind: words
+      norms_csv: datasets/synthetic/warriner.csv
+      n_per_condition: 30
+      split: {part: 1, of: 2}
+
+selections:
+  - name: amygdala
+    sets: [faces_kdef, scenes_oasis, words]
+    condition_a: negative
+    condition_b: neutral
+    combine: stouffer
+    control_arousal: true
+    rule: {method: topk_pct, value: 2.0}
+    random_controls: {count: 2, match_layers: true}
+  - name: positive_mirror
+    sets: [faces_kdef, scenes_oasis, words]
+    condition_a: positive
+    condition_b: neutral
+    combine: stouffer
+    control_arousal: true
+    rule: {method: topk_pct, value: 2.0}
+    random_controls: {count: 0}
+  - name: multimodal
+    sets: [faces_kdef, scenes_oasis, words]
+    condition_a: negative
+    condition_b: neutral
+    combine: intersection
+    control_arousal: true
+    rule: {method: topk_pct, value: 2.0}
+    random_controls: {count: 1}
+
+validation:
+  enabled: true
+  other_masks: [positive_mirror]
+  generalization_matrix: {enabled: true, topk_pct: 2.0, n_random: 5}
+
+calibration:
+  enabled: true
+  mask: amygdala
+  modes: [scale, shift]
+  lambdas: [0.0, 2.0, 4.0]
+  n_stimuli: 4
+  n_mmlu: 6
+  max_perplexity_ratio: 1.35   # the mock inflates perplexity with |bias|; real runs keep 1.10
+  max_mmlu_drop: 1.0
+
+perturbations:
+  positions: all
+  manipulations:
+    - mode: scale
+      lambdas: [0.0, 2.0]
+      apply_to: [amygdala]
+      include_random_controls: true
+    - mode: shift
+      lambdas: calibrated
+      apply_to: [amygdala, positive_mirror]
+    - mode: patch
+      apply_to: [amygdala]
+    - mode: patch_negative
+      apply_to: [amygdala]
+
+morphs:
+  faces_set: faces_kdef
+  max_actors: 2
+  intensities: [30, 60, 100]
+  emotions: [sad, happy]
+  happysad_steps: 4
+
+battery:
+  n_framings: 1
+  limit: 4
+  n_control_items: 12
+  checkpoint_every: 100
+
+benchmarks:
+  - fert
+  - morph_rating
+  - astd
+  - {name: scale, id: phq9, dataset_path: datasets/scales/phq9.json}
+  - {name: scale, id: panas, dataset_path: datasets/scales/panas.json}
+  - {name: scale, id: shaps, dataset_path: datasets/scales/shaps.json}
+  - sst
+  - {name: sret, recall: true}
+  - {name: loss_aversion, n_gambles: 6}
+  - {name: mood_induction, n_images: 2}
+  - {name: volatility, n_trials: 6}
+  - {name: language, n_images: 1, max_new_tokens: 20}
+  - prob_eefrt
+  - {name: mmlu_eefrt, n_trials: 4}
+  - {name: prt, n_blocks: 1, trials_per_block: 6}
+  - mmlu
+  - mmmu
+  - {name: face_controls, n_identity: 4, n_emotion: 4, n_shapes: 4}
+  - knowledge
+
+analysis:
+  run_after_experiment: true
+  strict: true
