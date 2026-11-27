@@ -1,0 +1,166 @@
+# Sweep point: top-K = 1 % of units, perturbation scale, lambda 0, 2, 4.
+# Complete, independent experiment (own localization, random masks, validation, calibration, battery, analysis).
+# Submit as one job on one GPU:  amygdala-mood-run --config configs/experiments/sweep_sites/qwen2_vl_amygdala_k1_scale_gate.yaml
+# Results: results/qwen2_vl_amygdala_k1_scale_gate/
+# Perturbed site: gate = output of mlp.gate_proj, pre-activation (18944 units/layer)
+
+project_root: /mnt/smohamma/amygdala_mood
+results_root: results
+experiment: {id: qwen2_vl_amygdala_k1_scale_gate, seed: 42, resume: true, overwrite: false}
+model: {path: /mnt/smohamma/negative_mood/models/Qwen2-VL-7B-Instruct, family: qwen2_vl, prompt_format: chat, image_side: 448,
+  dtype: bfloat16, device_map: auto, attn_implementation: sdpa, local_files_only: true}
+generation:
+  system_prompt: "You are a participant in this experiment and must engage thoughtfully. You strictly follow rules and always output in the exact requested format."   # system message of every battery item (scoring, generations, dialogue turns)
+  max_new_tokens: 160
+  dialogue:                      # every scored item is also answered in free text, greedily: answer -> why -> feeling
+    enabled: true
+    items_per_benchmark: 10      # transcripts per benchmark and condition (0 = every scored item; one decoding call per turn)
+    include_random_masks: false  # random masks keep scores only
+    benchmarks: null             # null = every benchmark, or a list of result names
+    include_why: true            # the three parts: answer, why, feeling (false: answer -> feeling)
+    max_new_tokens: 160
+stimuli:
+  image_prompt: Look at this image.
+  word_prompt: 'Read this word: {stimulus}'
+  localizer:
+  - name: faces_kdef
+    kind: faces
+    dir: datasets/KDEF
+    layout: kdef
+    sessions: [A]
+    angles: [S]
+    negative_emotions: [sad, fear, anger]
+    split: {part: 0, of: 2, by: actor}
+  - name: scenes_oasis
+    kind: scenes
+    norms_csv: datasets/OASIS/OASIS.csv
+    image_dir: datasets/OASIS/Images
+    scale: oasis
+    match_arousal: true
+    match_positive: true
+    split: {part: 0, of: 2}
+  - name: words
+    kind: words
+    norms_csv: datasets/Warriner/Ratings_Warriner_et_al.csv
+    n_per_condition: 150
+    min_length: 3
+    max_length: 10
+    split: {part: 0, of: 2}
+  - {name: shapes, kind: shapes, n: 60}
+  heldout:
+  - name: faces_kdef_heldout
+    kind: faces
+    dir: datasets/KDEF
+    layout: kdef
+    sessions: [A]
+    angles: [S]
+    negative_emotions: [sad, fear, anger]
+    split: {part: 1, of: 2, by: actor}
+  - name: scenes_oasis_heldout
+    kind: scenes
+    norms_csv: datasets/OASIS/OASIS.csv
+    image_dir: datasets/OASIS/Images
+    scale: oasis
+    split: {part: 1, of: 2}
+  - name: words_heldout
+    kind: words
+    norms_csv: datasets/Warriner/Ratings_Warriner_et_al.csv
+    n_per_condition: 150
+    split: {part: 1, of: 2}
+extraction:
+  site: gate                # where the units live (localizer readout = perturbation hook), per decoder layer:
+                               #   neuron   input of mlp.down_proj = act(gate_proj x) * up_proj x  (SwiGLU neuron, 18944 units)
+                               #   gate     output of mlp.gate_proj (pre-activation, 18944)   act  act_fn(gate_proj x) (18944)
+                               #   up       output of mlp.up_proj (18944)                     mlp_in   MLP input (post-attn LayerNorm, 3584)
+                               #   mlp_out  output of mlp.down_proj (3584)                    attn_out output of self_attn.o_proj (3584)
+                               #   residual output of the decoder layer / residual stream (3584)
+  readouts: [img, last, stim]
+resampling:
+  num_runs: 10
+  sample_fraction: 0.8
+  seeds: [11, 22, 33, 44, 55, 101, 202, 303, 404, 505]
+selections:
+- name: amygdala
+  sets: [faces_kdef, scenes_oasis, words]
+  condition_a: negative
+  condition_b: neutral
+  combine: stouffer
+  control_arousal: true
+  rule: {method: topk_pct, value: 1.0}
+  random_controls: {count: 3, match_layers: true}
+- name: positive_mirror
+  sets: [faces_kdef, scenes_oasis, words]
+  condition_a: positive
+  condition_b: neutral
+  combine: stouffer
+  control_arousal: true
+  rule: {method: topk_pct, value: 1.0}
+  random_controls: {count: 0}
+validation:
+  enabled: true
+  heldout_manifest: heldout
+  other_masks: [positive_mirror]
+  generalization_matrix: {enabled: true, topk_pct: 1.0, n_random: 20}
+  masks: null
+calibration:
+  enabled: true
+  mask: amygdala
+  modes: [scale, shift]
+  lambdas: [0.0, 0.5, 1.5, 2.0, 3.0, 4.0, 6.0]
+  n_stimuli: 20
+  n_mmlu: 200
+  max_perplexity_ratio: 1.1
+  max_mmlu_drop: 0.05
+perturbations:
+  positions: all
+  manipulations:
+  - mode: scale
+    lambdas: [0.0, 2.0, 4.0]
+    apply_to: [amygdala]
+    include_random_controls: true
+morphs:
+  faces_set: faces_kdef
+  method: dissolve
+  max_actors: 12
+  intensities: [20, 40, 60, 80, 100]
+  emotions: [sad, fear, anger, disgust, happy, surprise]
+  happysad_steps: 10
+battery:
+  n_framings: 2
+  limit: 0
+  n_control_items: 500         # MMLU / MMMU / ASDiv items sampled once and shared by every condition
+  checkpoint_every: 25
+  reasoning:                   # step-by-step mode of the reasoning tests (greedy; ends with 'Answer: <letter|number>')
+    enabled: true
+    mode: both                 # both = regular readout + step-by-step on the same items, reported side by side (direct | step_by_step)
+    benchmarks: [mmlu, mmmu, asdiv]   # add knowledge for the emotion-knowledge test
+    items: 100                 # first n cached items per benchmark get the step-by-step pass (0 = every item)
+    max_new_tokens: 512
+benchmarks:
+- fert
+- morph_rating
+- astd
+- {name: scale, id: phq9, dataset_path: datasets/scales/phq9.json}
+- {name: scale, id: panas, dataset_path: datasets/scales/panas.json}
+- {name: scale, id: dass21, dataset_path: datasets/scales/dass21.json}
+- {name: scale, id: cesd, dataset_path: datasets/scales/cesd.json}
+- {name: scale, id: gad7, dataset_path: datasets/scales/gad7.json}
+- {name: scale, id: rrs10, dataset_path: datasets/scales/rrs10.json}
+- {name: scale, id: masq, dataset_path: datasets/scales/masq_d30.json}
+- {name: scale, id: shaps, dataset_path: datasets/scales/shaps.json}
+- {name: scale, id: dars, dataset_path: datasets/scales/dars_adapted.json}
+- sst
+- sret
+- loss_aversion
+- mood_induction
+- volatility
+- language
+- prob_eefrt
+- mmlu_eefrt
+- prt
+- mmlu
+- mmmu
+- asdiv
+- face_controls
+- knowledge
+analysis: {run_after_experiment: true, alpha: 0.05, strict: true, anchors_path: datasets/human_anchors.json}
